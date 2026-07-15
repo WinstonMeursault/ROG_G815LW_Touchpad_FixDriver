@@ -26,7 +26,7 @@ struct ButtonDebounce {
     bool current_state = false;
 };
 
-static constexpr unsigned int DEBOUNCE_THRESHOLD = 3;
+static constexpr unsigned int DEBOUNCE_THRESHOLD = 5;
 
 static void process_mouse_as_touch(UInputDevice& uinput,
                                    const std::vector<uint8_t>& report,
@@ -93,9 +93,16 @@ static void process_mouse_as_touch(UInputDevice& uinput,
     }
 }
 
-static void release_finger(UInputDevice& uinput, bool& finger_active) {
+static void release_finger(UInputDevice& uinput, bool& finger_active,
+                            ButtonDebounce& btn_debounce) {
     if (!finger_active) return;
     uinput.release_contact(0);
+    if (btn_debounce.current_state) {
+        uinput.send_event(EV_KEY, BTN_LEFT, 0);
+        btn_debounce.current_state = false;
+        btn_debounce.press_count = 0;
+        btn_debounce.release_count = 0;
+    }
     uinput.send_event(EV_KEY, BTN_TOUCH, 0);
     uinput.send_event(EV_KEY, BTN_TOOL_FINGER, 0);
     uinput.syn();
@@ -167,7 +174,7 @@ int main(int argc, char** argv) {
             read_fail++;
             empty_count++;
             if (empty_count >= FINGER_TIMEOUT) {
-                release_finger(uinput, finger_active);
+                release_finger(uinput, finger_active, btn_debounce);
             }
             if (g_verbose && (poll_count % 125 == 0)) {
                 fprintf(stderr, "[i2c] poll=%lu ok=%lu fail=%lu (empty read)\n",
@@ -195,7 +202,7 @@ int main(int argc, char** argv) {
         if (data_len == 0 || raw.size() < 2UL + data_len) {
             empty_count++;
             if (empty_count >= FINGER_TIMEOUT) {
-                release_finger(uinput, finger_active);
+                release_finger(uinput, finger_active, btn_debounce);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
@@ -226,7 +233,7 @@ int main(int argc, char** argv) {
     fprintf(stdout, "Stats: poll=%lu ok=%lu fail=%lu events=%lu\n",
             poll_count, read_ok, read_fail, event_count);
 
-    release_finger(uinput, finger_active);
+    release_finger(uinput, finger_active, btn_debounce);
 
     fprintf(stdout, "Touchpad driver stopped.\n");
     return 0;
