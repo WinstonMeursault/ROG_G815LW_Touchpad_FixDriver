@@ -6,8 +6,11 @@ ACPI enumeration conflict (see `ASUS_ROG_G18_DIAGNOSIS.md`).
 
 ## Current Status
 
-**Working:** Cursor movement, left/right/middle click via boot protocol (Report ID 0x01).
-**Not working:** Multi-touch (Report ID 0x04) — device firmware is locked to boot protocol.
+**Working:** Single-finger cursor movement and left/right/middle click via
+virtual touchpad emulation (boot protocol relative-to-absolute conversion).  
+**Not working:** Multi-touch — device firmware is locked to boot protocol
+(Report ID 0x01 only). See `ASUS_ROG_G18_DIAGNOSIS.md` and `tools/` for
+full investigation results.
 
 ## Build
 
@@ -19,8 +22,12 @@ cmake --build build
 ## Usage
 
 ```bash
-# Run manually
+# Run manually (default 4.0x sensitivity)
 sudo ./build/touchpad_driver
+
+# Adjust cursor speed (-s FLOAT, higher = faster)
+sudo ./build/touchpad_driver -s 3.0
+sudo ./build/touchpad_driver -s 6.0
 
 # Verbose mode (diagnostic output)
 sudo ./build/touchpad_driver -v
@@ -28,6 +35,12 @@ sudo ./build/touchpad_driver -v
 # Install system-wide + systemd service
 sudo cmake --install build
 sudo systemctl enable --now touchpad-driver
+```
+
+If installed as a systemd service, add sensitivity to the service file:
+
+```ini
+ExecStart=/usr/local/bin/touchpad_driver -s 4.0
 ```
 
 ## Architecture

@@ -14,7 +14,7 @@
 
 static std::atomic<bool> g_running{true};
 static bool g_verbose = false;
-static double g_sensitivity = 2.5;
+static double g_sensitivity = 4.0;
 
 static void signal_handler(int /*sig*/) {
     g_running.store(false, std::memory_order_release);
@@ -83,8 +83,8 @@ int main(int argc, char** argv) {
                    && i + 1 < argc) {
             g_sensitivity = std::strtod(argv[++i], nullptr);
             if (g_sensitivity <= 0.0) {
-                fprintf(stderr, "Invalid sensitivity value, using default 2.5\n");
-                g_sensitivity = 2.5;
+                fprintf(stderr, "Invalid sensitivity value, using default %.1f\n", g_sensitivity);
+                g_sensitivity = 4.0;
             }
         }
     }
