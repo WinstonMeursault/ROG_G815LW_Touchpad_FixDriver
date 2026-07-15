@@ -13,6 +13,7 @@
 #include "uinput_device.h"
 
 static std::atomic<bool> g_running{true};
+static bool g_verbose = false;
 
 static void signal_handler(int /*sig*/) {
     g_running.store(false, std::memory_order_release);
@@ -77,6 +78,11 @@ static void process_mouse(UInputDevice& uinput, const std::vector<uint8_t>& repo
     }
 
     uinput.syn();
+
+    if (g_verbose) {
+        fprintf(stderr, "[mouse] btn=0x%02x dx=%d dy=%d wheel=%d\n",
+                buttons, rel_x, rel_y, wheel);
+    }
 }
 
 static void process_touch(UInputDevice& uinput,
@@ -148,7 +154,13 @@ static void process_touch(UInputDevice& uinput,
     uinput.syn();
 }
 
-int main() {
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "-v") == 0 || std::strcmp(argv[i], "--verbose") == 0) {
+            g_verbose = true;
+        }
+    }
+
     fprintf(stdout, "ASUS ROG Strix G18 Touchpad Driver v1.0.0\n");
 
     struct sigaction sa;
@@ -180,13 +192,36 @@ int main() {
     fprintf(stdout, "Press Ctrl+C to stop.\n");
 
     TouchState touch_state;
+    unsigned long poll_count = 0;
+    unsigned long read_ok = 0;
+    unsigned long read_fail = 0;
+    unsigned long event_mouse = 0;
+    unsigned long event_touch = 0;
 
     while (g_running.load(std::memory_order_acquire)) {
         std::vector<uint8_t> raw = i2c.read_input_register();
+        poll_count++;
 
         if (raw.size() < 2) {
+            read_fail++;
+            if (g_verbose && (poll_count % 125 == 0)) {
+                fprintf(stderr, "[i2c] poll=%lu ok=%lu fail=%lu (empty read)\n",
+                        poll_count, read_ok, read_fail);
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
+        }
+
+        read_ok++;
+
+        if (g_verbose && (poll_count % 125 == 0)) {
+            fprintf(stderr, "[i2c] poll=%lu ok=%lu fail=%lu raw_len=%zu ",
+                    poll_count, read_ok, read_fail, raw.size());
+            fprintf(stderr, "hex=");
+            for (size_t i = 0; i < raw.size() && i < 16; ++i) {
+                fprintf(stderr, "%02x ", raw[i]);
+            }
+            fprintf(stderr, "\n");
         }
 
         uint16_t data_len = static_cast<uint16_t>(
@@ -207,13 +242,23 @@ int main() {
         uint8_t rid = report[0];
 
         if (rid == 0x01) {
+            event_mouse++;
             process_mouse(uinput, report);
         } else if (rid == 0x04) {
+            event_touch++;
             process_touch(uinput, report, touch_state);
+            if (g_verbose) {
+                fprintf(stderr, "[touch] cids=%zu\n", touch_state.fingers_by_cid.size());
+            }
+        } else if (g_verbose) {
+            fprintf(stderr, "[hid] unknown report id=0x%02x len=%u\n", rid, data_len);
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(8));
     }
+
+    fprintf(stdout, "Stats: poll=%lu ok=%lu fail=%lu mouse=%lu touch=%lu\n",
+            poll_count, read_ok, read_fail, event_mouse, event_touch);
 
     // Shutdown: release all active contacts
     for (const auto& [cid, _] : touch_state.fingers_by_cid) {
