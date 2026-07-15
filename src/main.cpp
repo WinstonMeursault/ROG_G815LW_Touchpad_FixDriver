@@ -20,19 +20,18 @@ static void signal_handler(int /*sig*/) {
     g_running.store(false, std::memory_order_release);
 }
 
-struct ButtonDebounce {
-    unsigned int press_count = 0;
-    unsigned int release_count = 0;
-    bool current_state = false;
+struct ButtonState {
+    bool pressed = false;
+    bool click_active = false;
+    unsigned int hold_count = 0;
 };
-
-static constexpr unsigned int DEBOUNCE_THRESHOLD = 5;
+static constexpr unsigned int BTN_HOLD_FRAMES = 6;  // ~48ms sustained to accept
 
 static void process_mouse_as_touch(UInputDevice& uinput,
                                    const std::vector<uint8_t>& report,
                                    bool& finger_active,
                                    int& abs_x, int& abs_y,
-                                   ButtonDebounce& btn_debounce) {
+                                   ButtonState& btn_state) {
     if (report.size() < 5) return;
 
     uint8_t buttons = report[1];
@@ -62,27 +61,35 @@ static void process_mouse_as_touch(UInputDevice& uinput,
     uinput.send_event(EV_ABS, ABS_MT_POSITION_Y, abs_y);
     uinput.syn();
 
-    // Debounce left button: require N consecutive press/release frames
-    // before changing state. Filters out transient tap-to-click from firmware.
+    // Click logic: physical clickpad presses register BTN_LEFT at initial
+    // touch or after sustained pressure. Tap-to-click from firmware fires
+    // BTN_LEFT only at finger lift — it never sustains long enough.
     bool raw_left = (buttons >> 0) & 1;
+    bool raw_right = (buttons >> 1) & 1;
+    bool raw_middle = (buttons >> 2) & 1;
+
+    if (!finger_active) {
+        finger_active = true;
+        abs_x = UInputDevice::MAX_X / 2;
+        abs_y = UInputDevice::MAX_Y / 2;
+        btn_state.click_active = raw_left;       // immediate if pressed at touch
+        btn_state.hold_count = raw_left ? BTN_HOLD_FRAMES : 0;
+    }
 
     if (raw_left) {
-        btn_debounce.press_count++;
-        btn_debounce.release_count = 0;
+        btn_state.hold_count++;
+        if (btn_state.hold_count >= BTN_HOLD_FRAMES) {
+            btn_state.click_active = true;
+        }
     } else {
-        btn_debounce.release_count++;
-        btn_debounce.press_count = 0;
+        btn_state.hold_count = 0;
     }
 
-    if (btn_debounce.press_count >= DEBOUNCE_THRESHOLD && !btn_debounce.current_state) {
-        btn_debounce.current_state = true;
-    } else if (btn_debounce.release_count >= DEBOUNCE_THRESHOLD && btn_debounce.current_state) {
-        btn_debounce.current_state = false;
-    }
+    btn_state.pressed = btn_state.click_active && raw_left;
 
-    uinput.send_event(EV_KEY, BTN_LEFT,   btn_debounce.current_state ? 1 : 0);
-    uinput.send_event(EV_KEY, BTN_RIGHT,  (buttons >> 1) & 1);
-    uinput.send_event(EV_KEY, BTN_MIDDLE, (buttons >> 2) & 1);
+    uinput.send_event(EV_KEY, BTN_LEFT,   btn_state.pressed ? 1 : 0);
+    uinput.send_event(EV_KEY, BTN_RIGHT,  raw_right);
+    uinput.send_event(EV_KEY, BTN_MIDDLE, raw_middle);
     uinput.send_event(EV_KEY, BTN_TOUCH, 1);
     uinput.send_event(EV_KEY, BTN_TOOL_FINGER, 1);
     uinput.syn();
@@ -94,15 +101,15 @@ static void process_mouse_as_touch(UInputDevice& uinput,
 }
 
 static void release_finger(UInputDevice& uinput, bool& finger_active,
-                            ButtonDebounce& btn_debounce) {
+                            ButtonState& btn_state) {
     if (!finger_active) return;
     uinput.release_contact(0);
-    if (btn_debounce.current_state) {
+    if (btn_state.pressed) {
         uinput.send_event(EV_KEY, BTN_LEFT, 0);
-        btn_debounce.current_state = false;
-        btn_debounce.press_count = 0;
-        btn_debounce.release_count = 0;
     }
+    btn_state.pressed = false;
+    btn_state.click_active = false;
+    btn_state.hold_count = 0;
     uinput.send_event(EV_KEY, BTN_TOUCH, 0);
     uinput.send_event(EV_KEY, BTN_TOOL_FINGER, 0);
     uinput.syn();
@@ -163,7 +170,7 @@ int main(int argc, char** argv) {
     int vfinger_x = UInputDevice::MAX_X / 2;
     int vfinger_y = UInputDevice::MAX_Y / 2;
     unsigned int empty_count = 0;
-    ButtonDebounce btn_debounce;
+    ButtonState btn_debounce;
     static constexpr unsigned int FINGER_TIMEOUT = 6;
 
     while (g_running.load(std::memory_order_acquire)) {
