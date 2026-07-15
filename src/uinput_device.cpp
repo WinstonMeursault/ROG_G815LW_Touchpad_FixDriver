@@ -26,12 +26,16 @@ bool UInputDevice::create() {
 
     // Enable event types
     enable_event_type(EV_KEY);
+    enable_event_type(EV_ABS);
     enable_event_type(EV_REL);
 
     // Mouse buttons
     enable_key(BTN_LEFT);
     enable_key(BTN_RIGHT);
     enable_key(BTN_MIDDLE);
+    // Touch support
+    enable_key(BTN_TOUCH);
+    enable_key(BTN_TOOL_FINGER);
 
     // Relative axes for mouse mode
     enable_rel(REL_X);
@@ -39,8 +43,21 @@ bool UInputDevice::create() {
     enable_rel(REL_WHEEL);
     enable_rel(REL_HWHEEL);
 
+    // Absolute axes for multi-touch
+    enable_abs(ABS_MT_SLOT);
+    enable_abs(ABS_MT_POSITION_X);
+    enable_abs(ABS_MT_POSITION_Y);
+    enable_abs(ABS_MT_TRACKING_ID);
+
     // Device properties
     ::ioctl(fd_, UI_SET_PROPBIT, INPUT_PROP_POINTER);
+    ::ioctl(fd_, UI_SET_PROPBIT, INPUT_PROP_BUTTONPAD);
+
+    // Set axis parameters
+    set_abs_params(ABS_MT_SLOT, 0, MAX_CONTACTS - 1, 0, 0, 0);
+    set_abs_params(ABS_MT_POSITION_X, 0, MAX_X, 0, 0, 0);
+    set_abs_params(ABS_MT_POSITION_Y, 0, MAX_Y, 0, 0, 0);
+    set_abs_params(ABS_MT_TRACKING_ID, -1, 65535, 0, 0, 0);
 
     // Device identity
     struct uinput_setup setup;

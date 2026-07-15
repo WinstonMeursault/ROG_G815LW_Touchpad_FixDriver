@@ -55,34 +55,61 @@ static void free_slot(TouchState& state, int contact_id) {
     }
 }
 
-static void process_mouse(UInputDevice& uinput, const std::vector<uint8_t>& report) {
+static void process_mouse_as_touch(UInputDevice& uinput,
+                                   const std::vector<uint8_t>& report,
+                                   bool& finger_active,
+                                   int& abs_x, int& abs_y) {
     if (report.size() < 5) return;
 
     uint8_t buttons = report[1];
+    int8_t dx = static_cast<int8_t>(report[2]);
+    int8_t dy = static_cast<int8_t>(report[3]);
 
+    // Start tracking finger at center when first movement detected
+    if (!finger_active) {
+        finger_active = true;
+        abs_x = UInputDevice::MAX_X / 2;
+        abs_y = UInputDevice::MAX_Y / 2;
+    }
+
+    // Accumulate relative deltas into absolute position
+    abs_x += dx;
+    abs_y += dy;
+
+    // Clamp to touchpad bounds
+    if (abs_x < 0) abs_x = 0;
+    if (abs_x > UInputDevice::MAX_X) abs_x = UInputDevice::MAX_X;
+    if (abs_y < 0) abs_y = 0;
+    if (abs_y > UInputDevice::MAX_Y) abs_y = UInputDevice::MAX_Y;
+
+    // Report as single-finger absolute contact
+    uinput.send_event(EV_ABS, ABS_MT_SLOT, 0);
+    uinput.send_event(EV_ABS, ABS_MT_TRACKING_ID, 0);
+    uinput.send_event(EV_ABS, ABS_MT_POSITION_X, abs_x);
+    uinput.send_event(EV_ABS, ABS_MT_POSITION_Y, abs_y);
+    uinput.syn();
+
+    // Button state (clickpad)
     uinput.send_event(EV_KEY, BTN_LEFT,   (buttons >> 0) & 1);
     uinput.send_event(EV_KEY, BTN_RIGHT,  (buttons >> 1) & 1);
     uinput.send_event(EV_KEY, BTN_MIDDLE, (buttons >> 2) & 1);
-
-    int8_t rel_x = static_cast<int8_t>(report[2]);
-    int8_t rel_y = static_cast<int8_t>(report[3]);
-    int8_t wheel = static_cast<int8_t>(report[4]);
-
-    if (rel_x != 0 || rel_y != 0) {
-        uinput.send_event(EV_REL, REL_X, rel_x);
-        uinput.send_event(EV_REL, REL_Y, rel_y);
-    }
-
-    if (wheel != 0) {
-        uinput.send_event(EV_REL, REL_WHEEL, wheel);
-    }
-
+    uinput.send_event(EV_KEY, BTN_TOUCH, 1);
+    uinput.send_event(EV_KEY, BTN_TOOL_FINGER, 1);
     uinput.syn();
 
     if (g_verbose) {
-        fprintf(stderr, "[mouse] btn=0x%02x dx=%d dy=%d wheel=%d\n",
-                buttons, rel_x, rel_y, wheel);
+        fprintf(stderr, "[touch-sim] dx=%d dy=%d abs=(%d,%d) btns=0x%02x\n",
+                dx, dy, abs_x, abs_y, buttons);
     }
+}
+
+static void release_finger(UInputDevice& uinput, bool& finger_active) {
+    if (!finger_active) return;
+    uinput.release_contact(0);
+    uinput.send_event(EV_KEY, BTN_TOUCH, 0);
+    uinput.send_event(EV_KEY, BTN_TOOL_FINGER, 0);
+    uinput.syn();
+    finger_active = false;
 }
 
 static void process_touch(UInputDevice& uinput,
@@ -198,12 +225,23 @@ int main(int argc, char** argv) {
     unsigned long event_mouse = 0;
     unsigned long event_touch = 0;
 
+    // Virtual touch state: accumulate boot-protocol relative deltas
+    bool finger_active = false;
+    int vfinger_x = UInputDevice::MAX_X / 2;
+    int vfinger_y = UInputDevice::MAX_Y / 2;
+    unsigned int empty_count = 0;
+    static constexpr unsigned int FINGER_TIMEOUT = 6;  // ~48ms at 8ms/poll
+
     while (g_running.load(std::memory_order_acquire)) {
         std::vector<uint8_t> raw = i2c.read_input_register();
         poll_count++;
 
         if (raw.size() < 2) {
             read_fail++;
+            empty_count++;
+            if (empty_count >= FINGER_TIMEOUT) {
+                release_finger(uinput, finger_active);
+            }
             if (g_verbose && (poll_count % 125 == 0)) {
                 fprintf(stderr, "[i2c] poll=%lu ok=%lu fail=%lu (empty read)\n",
                         poll_count, read_ok, read_fail);
@@ -228,6 +266,10 @@ int main(int argc, char** argv) {
             raw[0] | (raw[1] << 8));
 
         if (data_len == 0 || raw.size() < 2UL + data_len) {
+            empty_count++;
+            if (empty_count >= FINGER_TIMEOUT) {
+                release_finger(uinput, finger_active);
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
@@ -241,9 +283,12 @@ int main(int argc, char** argv) {
 
         uint8_t rid = report[0];
 
+        empty_count = 0;  // valid report received, reset finger-lift timer
+
         if (rid == 0x01) {
             event_mouse++;
-            process_mouse(uinput, report);
+            process_mouse_as_touch(uinput, report, finger_active,
+                                   vfinger_x, vfinger_y);
         } else if (rid == 0x04) {
             event_touch++;
             process_touch(uinput, report, touch_state);
@@ -260,7 +305,8 @@ int main(int argc, char** argv) {
     fprintf(stdout, "Stats: poll=%lu ok=%lu fail=%lu mouse=%lu touch=%lu\n",
             poll_count, read_ok, read_fail, event_mouse, event_touch);
 
-    // Shutdown: release all active contacts
+    // Shutdown: release the virtual finger and any multi-touch contacts
+    release_finger(uinput, finger_active);
     for (const auto& [cid, _] : touch_state.fingers_by_cid) {
         auto it = touch_state.cid_to_slot.find(cid);
         if (it != touch_state.cid_to_slot.end()) {
