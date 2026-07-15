@@ -1,0 +1,13 @@
+[Unit]
+Description=ASUS ROG Strix G18 Touchpad Userspace Driver
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/touchpad_driver
+Restart=on-failure
+RestartSec=5
+Nice=-10
+
+[Install]
+WantedBy=multi-user.target
